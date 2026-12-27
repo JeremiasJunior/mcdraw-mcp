@@ -198,6 +198,7 @@ export type State = Automation & {
   discoveryError?: string;
   task?: { revision: number; keys: string[]; topics?: string[] };
   group?: Group;
+  mappingEpoch?: string;
   candidates?: Pull[];
   error?: string;
   reports?: Record<string, Report>;
@@ -634,6 +635,18 @@ export function tracker(home: string, exec: Run = command) {
               ).estimate,
           );
           estimate = selection.estimate;
+          const fingerprint = estimate.quote;
+          // A lost response can cause another bridge to replay start. Bind each
+          // consent to one attempt, even after a failure, cancellation or unlink.
+          const repeat =
+            group &&
+            matches &&
+            group.job.fingerprint === fingerprint &&
+            (active(group.job) || group.job.status === "complete");
+          state.mappingEpoch ??= randomUUID();
+          estimate.quote = repeat
+            ? group.job.quote
+            : hash(JSON.stringify([fingerprint, state.mappingEpoch]));
           if (map.kind === "start") {
             if (map.quote !== estimate.quote)
               throw Error(
@@ -644,16 +657,13 @@ export function tracker(home: string, exec: Run = command) {
               (active(group?.job) && group?.job.quote !== map.quote)
             )
               throw Error("Cancel the active analysis first.");
-            if (
-              !group ||
-              group.job.quote !== map.quote ||
-              !matches ||
-              ["failed", "cancelled"].includes(group.job.status)
-            )
+            if (!repeat) {
               state.group = {
-                job: groupJob(estimate, version, now),
+                job: groupJob(estimate, fingerprint, version, now),
                 targets: selection.targets,
               };
+              state.mappingEpoch = randomUUID();
+            }
           }
         } else {
           estimate = (

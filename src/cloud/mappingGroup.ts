@@ -39,6 +39,7 @@ export async function estimateGroup(
 
 export function groupJob(
   estimate: Estimate,
+  fingerprint: string,
   version: number,
   now: number,
 ): GroupJob {
@@ -46,7 +47,7 @@ export function groupJob(
     prs: estimate.prs!,
     id: randomUUID(),
     version,
-    fingerprint: estimate.quote,
+    fingerprint,
     quote: estimate.quote,
     agent: estimate.provider,
     strategy: estimate.strategy,
@@ -68,7 +69,10 @@ export function groupMatches(
       (l) =>
         l.pull.number === t.number &&
         !l.pull.refreshError &&
-        fingerprint(l) === t.fingerprint,
+        fingerprint(l) === t.fingerprint &&
+        (group.job.status !== "complete" ||
+          (l.mappingResult?.fingerprint === t.fingerprint &&
+            l.mappingJob?.quote === t.quote)),
     ),
   );
 }

@@ -1622,14 +1622,21 @@ test("group mapping binds every selected range and publishes only complete resul
       .status,
     "cancelled",
   );
-  await check({ mapping: start });
+  await assert.rejects(check({ mapping: start }), /Estimate expired/);
+  const renew = async () => {
+    const estimate = (await check({ mapping: { ...scope, kind: "estimate" } }))
+      .estimate!;
+    start.quote = estimate.quote;
+    return (await check({ mapping: start })).mappingJob!;
+  };
+  await renew();
   const original = second.headRefOid;
   await writeFile(join(root, path), "moved\n");
   second.headRefOid = await commit();
   assert.equal((await check()).mappingJob!.status, "cancelled");
   await assert.rejects(check({ mapping: start }), /Estimate expired/);
   second.headRefOid = original;
-  const job = (await check({ mapping: start })).mappingJob!;
+  const job = await renew();
   let calls = 0;
   const worker = monitor({
     home,
@@ -1676,6 +1683,7 @@ test("group mapping binds every selected range and publishes only complete resul
     }),
     /superseded/,
   );
+  worker.close();
   const alt = { ...scope, strategy: "deep" as const };
   const next = await check({ mapping: { ...alt, kind: "estimate" } });
   const retry = await check({
@@ -1690,4 +1698,29 @@ test("group mapping binds every selected range and publishes only complete resul
     },
   });
   assert.deepEqual((await check()).secondary, done.secondary);
+  await assert.rejects(
+    check({ mapping: { ...alt, kind: "start", quote: next.estimate!.quote } }),
+    /Estimate expired/,
+  );
+  assert.equal((await check()).mappingJob!.status, "failed");
+  const restored = await renew();
+  const results = scope.prs.map(
+    (number) =>
+      done.secondary!.find((s) => s.pull.number === number)!.mappingResult!,
+  );
+  await check({
+    mapUpdate: {
+      id: restored.id,
+      status: "complete",
+      total: 2,
+      progress: 2,
+      results,
+    },
+  });
+  await check({ remove: 2 });
+  const relinked = await check({ link: { pr: "2" } });
+  assert.equal(relinked.mappingResult, undefined);
+  assert.equal(relinked.groupCurrent, false);
+  await assert.rejects(check({ mapping: start }), /Estimate expired/);
+  assert.equal((await renew()).status, "queued");
 });
