@@ -141,7 +141,11 @@ export function createBridge(origin: string, pair: Pair, access: Access) {
         throw new BridgeError(403);
     }
   }
-  async function respond(credential: Credential, value: unknown, order: number) {
+  async function respond(
+    credential: Credential,
+    value: unknown,
+    order: number,
+  ) {
     const { id, operation: op } = drawingRequest.parse(value);
     const scene = await access.recover(credential, id);
     if (!scene) throw new BridgeError(409);
@@ -238,18 +242,25 @@ export function createBridge(origin: string, pair: Pair, access: Access) {
             error,
             candidates,
             linked: state.linked,
+            stacks: state.stacks,
             correction: state.correction,
             discoveryError: state.discoveryError,
             mapping: {
-              fingerprint: state.fingerprints.pr,
+              fingerprint: JSON.stringify([
+                state.fingerprints.pr,
+                ...(state.secondary ?? []).map((s) => s.fingerprint),
+              ]),
               estimate: state.estimate,
               job: state.mappingJob,
               current:
-                !!state.mappingResult &&
-                state.mappingResult.fingerprint === state.fingerprints.pr,
-              needsRoles: state.mappingResult?.links.some(
-                (link) => !link.impact || !link.purpose,
-              ),
+                state.groupCurrent ??
+                (!!state.mappingResult &&
+                  state.mappingResult.fingerprint === state.fingerprints.pr),
+              needsRoles:
+                state.groupCurrent === undefined &&
+                state.mappingResult?.links.some(
+                  (link) => !link.impact || !link.purpose,
+                ),
               provider: state.settings.agent,
             },
             git:

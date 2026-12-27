@@ -22,6 +22,15 @@ import {
 import { join, basename } from "node:path";
 import { randomUUID } from "node:crypto";
 import lockfile from "proper-lockfile";
+import { diagramTopics, stacks } from "./stacks.ts";
+import {
+  estimateGroup,
+  groupJob,
+  groupMatches,
+  publishGroup,
+  type Group,
+  type Estimate,
+} from "./mappingGroup.ts";
 import { mappingRequest } from "./mappingSchema.ts";
 import {
   quoteMapping,
@@ -84,6 +93,7 @@ const prSchema = z.object({
   state: z.enum(["OPEN", "MERGED", "CLOSED"]),
   headRefName: z.string(),
   headRefOid: sha,
+  baseRefName: z.string().optional(),
   baseRefOid: sha,
   isCrossRepository: z.boolean(),
 });
@@ -186,7 +196,9 @@ export type State = Automation & {
   others?: Linked[];
   dismissed?: number[];
   discoveryError?: string;
-  task?: { revision: number; keys: string[] };
+  task?: { revision: number; keys: string[]; topics?: string[] };
+  group?: Group;
+  mappingEpoch?: string;
   candidates?: Pull[];
   error?: string;
   reports?: Record<string, Report>;
@@ -194,7 +206,7 @@ export type State = Automation & {
   mappingResult?: MappingResult;
 };
 export type TrackingInput = z.infer<typeof trackSchema> & {
-  mapUpdate?: MappingUpdate;
+  mapUpdate?: MappingUpdate & { results?: MappingResult[] };
   analysis?: Report;
   update?: Update;
 };
@@ -376,18 +388,22 @@ export function tracker(home: string, exec: Run = command) {
       // Cache only task keys, scoped to the owner's latest revision.
       if (
         repo &&
-        state.task?.revision !== latest &&
+        (state.task?.revision !== latest || !state.task.topics) &&
         (!state.disabled || input.refresh || input.link)
       ) {
         const { content } = await device.revision(id, latest);
-        const title = z
-          .object({ plan: z.object({ title: z.string() }) })
-          .parse(JSON.parse(content)).plan.title;
-        state.task = { revision: latest, keys: [...keys(title)] };
+        const { plan } = JSON.parse(content);
+        const main = keys(z.string().parse(plan.title));
+        const topics = [...keys(diagramTopics(plan))].filter(
+          (k) => !main.has(k),
+        );
+        state.task = { revision: latest, keys: [...main], topics };
         state.candidates = [];
         state.retryAt = 0;
       }
-      const taskTitle = state.task?.keys.join(" ") ?? "";
+      const taskTitle = state.task
+        ? [...state.task.keys, ...(state.task.topics ?? [])].join(" ")
+        : "";
       const previous = state.pull && { ...state.pull };
       const linked = links(state);
       const actions = [
@@ -569,9 +585,13 @@ export function tracker(home: string, exec: Run = command) {
           : hash(JSON.stringify([...base(version), local.treeHash])),
       };
       const map = input.mapping;
-      let estimate:
-        | Awaited<ReturnType<typeof quoteMapping>>["estimate"]
-        | undefined;
+      let estimate: Estimate | undefined;
+      const entries = links(state);
+      const fp = (entry: Linked) => hash(JSON.stringify(base(latest, entry)));
+      const group = state.group;
+      const matches = group && groupMatches(group, entries, fp);
+      if (group && active(group.job) && !matches)
+        group.job.status = "cancelled";
       const task = state.mappingJob;
       if (
         task &&
@@ -580,12 +600,14 @@ export function tracker(home: string, exec: Run = command) {
       )
         task.status = "cancelled";
       if (map?.kind === "cancel") {
+        if (group && group.job.id === map.job && active(group.job))
+          group.job.status = "cancelled";
         if (task?.id === map.job && active(task)) task.status = "cancelled";
       } else if (map) {
         if (
           !repo ||
           !pull ||
-          state.error ||
+          (!map.prs && state.error) ||
           !fingerprints.pr ||
           version !== latest
         )
@@ -593,45 +615,120 @@ export function tracker(home: string, exec: Run = command) {
         const plan = readSnapshot(
           (await device.revision(id, latest)).content,
         ).plan;
-        estimate = (
-          await quoteMapping(
-            root,
-            repo,
-            pull,
-            plan,
-            map.strategy,
-            map.provider,
-            fingerprints.pr,
-            exec,
-          )
-        ).estimate;
-        if (map.kind === "start") {
-          if (map.quote !== estimate.quote)
-            throw Error("Estimate expired. Check the new PR before starting.");
-          if (active(task) && task?.quote !== map.quote)
-            throw Error("Cancel the active analysis first.");
-          if (
-            !active(task) &&
-            !(task?.status === "complete" && task.quote === map.quote)
-          ) {
-            state.mappingJob = {
-              id: randomUUID(),
-              version,
-              fingerprint: fingerprints.pr,
-              agent: map.provider,
-              strategy: map.strategy,
-              quote: map.quote,
-              reason: "manual",
-              status: "queued",
-              progress: 0,
-              total: estimate.batches,
-              due: now,
-            };
+        if (map.prs) {
+          const selection = await estimateGroup(
+            map.prs,
+            entries,
+            fp,
+            async (entry, fingerprint) =>
+              (
+                await quoteMapping(
+                  root,
+                  repo,
+                  entry.pull,
+                  plan,
+                  map.strategy,
+                  map.provider,
+                  fingerprint,
+                  exec,
+                )
+              ).estimate,
+          );
+          estimate = selection.estimate;
+          const fingerprint = estimate.quote;
+          // A lost response can cause another bridge to replay start. Bind each
+          // consent to one attempt, even after a failure, cancellation or unlink.
+          const repeat =
+            group &&
+            matches &&
+            group.job.fingerprint === fingerprint &&
+            (active(group.job) || group.job.status === "complete");
+          state.mappingEpoch ??= randomUUID();
+          estimate.quote = repeat
+            ? group.job.quote
+            : hash(JSON.stringify([fingerprint, state.mappingEpoch]));
+          if (map.kind === "start") {
+            if (map.quote !== estimate.quote)
+              throw Error(
+                "Estimate expired. Check the selected PRs before starting.",
+              );
+            if (
+              active(task) ||
+              (active(group?.job) && group?.job.quote !== map.quote)
+            )
+              throw Error("Cancel the active analysis first.");
+            if (!repeat) {
+              state.group = {
+                job: groupJob(estimate, fingerprint, version, now),
+                targets: selection.targets,
+              };
+              state.mappingEpoch = randomUUID();
+            }
+          }
+        } else {
+          estimate = (
+            await quoteMapping(
+              root,
+              repo,
+              pull,
+              plan,
+              map.strategy,
+              map.provider,
+              fingerprints.pr,
+              exec,
+            )
+          ).estimate;
+          if (map.kind === "start") {
+            if (map.quote !== estimate.quote)
+              throw Error(
+                "Estimate expired. Check the new PR before starting.",
+              );
+            if (
+              active(group?.job) ||
+              (active(task) && task?.quote !== map.quote)
+            )
+              throw Error("Cancel the active analysis first.");
+            delete state.group;
+            if (
+              !active(task) &&
+              !(task?.status === "complete" && task.quote === map.quote)
+            ) {
+              state.mappingJob = {
+                id: randomUUID(),
+                version,
+                fingerprint: fingerprints.pr,
+                agent: map.provider,
+                strategy: map.strategy,
+                quote: map.quote,
+                reason: "manual",
+                status: "queued",
+                progress: 0,
+                total: estimate.batches,
+                due: now,
+              };
+            }
           }
         }
       }
-      if (input.mapUpdate) {
-        const { result, ...update } = input.mapUpdate;
+      if (input.mapUpdate && group && group.job.id === input.mapUpdate.id) {
+        const { results, result, ...update } = input.mapUpdate;
+        if (
+          !active(group.job) ||
+          !matches ||
+          group.job.version !== version ||
+          result
+        ) {
+          if (JSON.stringify(state) !== saved) await savePrivate(path, state);
+          throw Error("Analysis superseded.");
+        }
+        if (update.status === "complete") {
+          publishGroup(group, results ?? [], entries);
+          state.mappingResult = entries[0]?.mappingResult;
+          state.mappingJob = entries[0]?.mappingJob;
+        }
+        updateJob({ job: group.job }, update, now);
+      } else if (input.mapUpdate) {
+        const { result, results: _results, ...update } = input.mapUpdate;
         if (
           !task ||
           task.id !== update.id ||
@@ -761,7 +858,10 @@ export function tracker(home: string, exec: Run = command) {
         repo,
         version,
         estimate,
-        mappingJob: state.mappingJob,
+        mappingJob: state.group?.job ?? state.mappingJob,
+        groupCurrent:
+          state.group && !!matches && state.group.job.status === "complete",
+        stacks: stacks(entries.map((l) => l.pull)),
         mappingResult: state.mappingResult,
         settings: config,
         scope: state.settings ? "diagram" : inherited ? "project" : "default",

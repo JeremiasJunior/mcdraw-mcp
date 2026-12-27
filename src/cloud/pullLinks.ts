@@ -92,11 +92,16 @@ export function matchTask(title: string, pull: Pull, original?: string) {
     inBranch = keys(pull.headRefName);
   for (const key of wanted) {
     if (inTitle.has(key)) return { reason: key + " in title" };
-    if (!inTitle.size && inBranch.has(key))
+    if ((!inTitle.size || wanted.size > 1) && inBranch.has(key))
       return { reason: key + " in branch" };
   }
   if (wanted.size && (inTitle.size || inBranch.size))
-    return { conflict: "Task differs from " + [...wanted].join(", ") };
+    return {
+      conflict:
+        wanted.size > 1
+          ? "Task outside diagram topics"
+          : "Task differs from " + [...wanted].join(", "),
+    };
   if (
     !wanted.size &&
     original &&
@@ -125,7 +130,13 @@ export function suggestions(state: State, title: string, recent: Pull[]) {
 // A branch-only hint without a diagram task key is never enough.
 export function correction(state: State) {
   const task = state.task;
-  if (!task || task.keys.length !== 1 || state.discoveryError || !state.repo)
+  if (
+    !task ||
+    task.topics?.length ||
+    task.keys.length !== 1 ||
+    state.discoveryError ||
+    !state.repo
+  )
     return;
   const title = task.keys[0]!;
   const current = links(state);

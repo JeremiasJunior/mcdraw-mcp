@@ -3,6 +3,7 @@ import {
   quoteMapping,
   type Mapper,
   type MappingJob,
+  type MappingResult,
 } from "./mapping.ts";
 import { readdir, mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -63,7 +64,8 @@ export function monitor({
   // A separate lease keeps older running MCPs from consuming mapping requests
   // as legacy conformance jobs.
   const storage = join(home, "tracking", mappingOnly ? ".mapping" : "");
-  const currentJob = (s?: State) => (mappingOnly ? s?.mappingJob : s?.job);
+  const currentJob = (s?: State) =>
+    mappingOnly ? (s?.group?.job ?? s?.mappingJob) : s?.job;
   async function context(entry: Entry) {
     const c = await vault.read();
     if (
@@ -126,12 +128,7 @@ export function monitor({
         },
         latest,
       );
-      if (
-        !start?.repo ||
-        !start.pull ||
-        start.error ||
-        start.fingerprints.pr !== job.fingerprint
-      )
+      if (!start?.repo || !start.pull)
         throw new AnalysisError(
           "PR unavailable or updated. Refresh and retry.",
         );
@@ -140,52 +137,87 @@ export function monitor({
       ).plan;
       if (mappingOnly) {
         const task = job as MappingJob;
-        const { input, estimate } = await quoteMapping(
-          scene.root,
-          start.repo,
-          start.pull,
-          plan,
-          task.strategy,
-          task.agent,
-          task.fingerprint,
-          exec,
-        );
-        if (estimate.quote !== task.quote)
-          throw new AnalysisError("Estimate expired. Request a new estimate.");
-        const result = await executeMapping(
-          input,
-          task.agent,
-          task.strategy,
-          task.fingerprint,
-          signal,
-          async (n, count, t) => {
-            completed = n;
-            total = count;
-            usage = t;
-            const ctx = await context(entry);
-            const status = await inspect(
-              ctx.device,
-              id,
-              ctx.scene,
-              {
-                action: "implementation",
-                version,
-                mapUpdate: update("running"),
-              },
-              ctx.latest,
+        const group = entry.state.group;
+        const targets = group?.targets ?? [
+          { ...task, number: start.pull.number },
+        ];
+        const results: MappingResult[] = [];
+        let offset = 0,
+          spent: number | undefined = 0;
+        for (const target of targets) {
+          signal.throwIfAborted();
+          const source =
+            start.pull.number === target.number
+              ? {
+                  pull: start.pull,
+                  fingerprint: start.fingerprints.pr,
+                  mappingResult: start.mappingResult,
+                }
+              : start.secondary?.find((l) => l.pull.number === target.number);
+          if (
+            !source ||
+            source.pull.refreshError ||
+            source.fingerprint !== target.fingerprint
+          )
+            throw new AnalysisError(
+              "PR unavailable or updated. Refresh and retry.",
             );
-            if (
-              !status ||
-              status.error ||
-              status.fingerprints.pr !== task.fingerprint
-            )
-              throw new AnalysisError("PR changed. Refresh first.");
-          },
-          mapper,
-          start.mappingResult,
-        );
+          const { input, estimate } = await quoteMapping(
+            scene.root,
+            start.repo,
+            source.pull,
+            plan,
+            task.strategy,
+            task.agent,
+            target.fingerprint,
+            exec,
+          );
+          if (estimate.quote !== target.quote)
+            throw new AnalysisError(
+              "Estimate expired. Request a new estimate.",
+            );
+          const result = await executeMapping(
+            input,
+            task.agent,
+            task.strategy,
+            target.fingerprint,
+            signal,
+            async (n, count, t) => {
+              completed = offset + n;
+              if (!group) total = count;
+              usage =
+                spent === undefined || t === undefined ? undefined : spent + t;
+              const ctx = await context(entry);
+              const status = await inspect(
+                ctx.device,
+                id,
+                ctx.scene,
+                {
+                  action: "implementation",
+                  version,
+                  mapUpdate: update("running"),
+                },
+                ctx.latest,
+              );
+              if (
+                !status ||
+                status.mappingJob?.id !== job.id ||
+                (!group && status.error)
+              )
+                throw new AnalysisError("PR changed. Refresh first.");
+            },
+            mapper,
+            source.mappingResult,
+          );
+          results.push(result);
+          offset += estimate.batches;
+          spent =
+            spent === undefined || result.tokens === undefined
+              ? undefined
+              : spent + result.tokens;
+        }
         signal.throwIfAborted();
-        usage = result.tokens;
+        usage = spent;
         completed = total;
         const end = await context(entry);
         await inspect(
@@ -196,12 +228,19 @@ export function monitor({
             action: "implementation",
             version,
             refresh: true,
-            mapUpdate: { ...update("complete"), result },
+            mapUpdate: {
+              ...update("complete"),
+              ...(group ? { results } : { result: results[0] }),
+            },
           },
           end.latest,
         );
         return;
       }
+      if (start.error || start.fingerprints.pr !== job.fingerprint)
+        throw new AnalysisError(
+          "PR unavailable or updated. Refresh and retry.",
+        );
       const diff = await loadDiff(scene.root, start.repo, start.pull, exec);
       const { report, tokens } = await review(
         plan,

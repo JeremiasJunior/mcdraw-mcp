@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { strategy } from "./cloud/mappingSchema.ts";
+import { strategy, selectedPRs } from "./cloud/mappingSchema.ts";
 import { preferences } from "./cloud/automation.ts";
 import {
   analysisSchema,
@@ -221,6 +221,7 @@ export const createMcpServer = ({
     const mappingInput = {
       ...common,
       provider: preferences.shape.agent,
+      prs: selectedPRs,
       strategy: strategy.default("balanced"),
     };
     server.registerTool(
@@ -230,28 +231,28 @@ export const createMcpServer = ({
           "Estimate tokens for mapping a PR. No provider call. Show the estimate and explain that the selected provider will receive diagram context and PR excerpts before asking to start.",
         inputSchema: mappingInput,
       },
-      ({ diagramId, version, provider, strategy }) =>
+      ({ diagramId, version, provider, prs, strategy }) =>
         call(diagramId, {
           version,
           refresh: true,
-          mapping: { kind: "estimate", provider, strategy },
+          mapping: { kind: "estimate", provider, prs, strategy },
         }),
     );
     server.registerTool(
       "map_pull_request",
       {
         description:
-          "Only after explicit consent, map the current PR to the diagram with the quote from estimate_mapping. Uses the chosen CLI quota. Poll get_analysis_status for mappingJob.",
+          "Only after explicit consent, map the estimated PR selection to the diagram with the quote from estimate_mapping. Uses the chosen CLI quota. Poll get_analysis_status for mappingJob.",
         inputSchema: {
           ...mappingInput,
           quote: z.string().regex(/^[a-f0-9]{64}$/),
         },
       },
-      ({ diagramId, version, provider, strategy, quote }) =>
+      ({ diagramId, version, provider, prs, strategy, quote }) =>
         call(diagramId, {
           version,
           refresh: true,
-          mapping: { kind: "start", provider, strategy, quote },
+          mapping: { kind: "start", provider, prs, strategy, quote },
         }),
     );
     server.registerTool(
