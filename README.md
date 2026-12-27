@@ -13,7 +13,7 @@ This repository contains the local Model Context Protocol (MCP) server and drawi
 Use macOS or Linux with Git, Node.js 22.18 or later, npm, an unlocked system keychain, and Claude Code or Codex on your PATH. Linux needs a desktop keyring and `xdg-open`. To work with GitHub pull requests, also sign in to the GitHub CLI.
 
 ```sh
-git clone --branch v0.1.0 --depth 1 https://github.com/JeremiasJunior/mcdraw-mcp.git ~/tools/mcdraw-mcp
+git clone --branch v0.2.0 --depth 1 https://github.com/JeremiasJunior/mcdraw-mcp.git ~/tools/mcdraw-mcp
 cd ~/tools/mcdraw-mcp
 npm run bootstrap
 ```
@@ -34,12 +34,12 @@ See the [privacy policy](https://mcdraw-prod-149476.web.app/privacy.html) for de
 
 ## Update
 
-Use a clean installation folder. Pick a published tag from [the releases](https://github.com/JeremiasJunior/mcdraw-mcp/releases) and replace `v0.1.0` below with that tag.
+Use a clean installation folder. Pick a published tag from [the releases](https://github.com/JeremiasJunior/mcdraw-mcp/releases) and replace `v0.2.0` below with that tag.
 
 ```sh
 cd ~/tools/mcdraw-mcp
-git fetch origin tag v0.1.0
-git switch --detach v0.1.0
+git fetch origin tag v0.2.0
+git switch --detach v0.2.0
 npm run bootstrap
 ```
 
@@ -69,3 +69,9 @@ The CLI runs over stdio with `node dist/cli.js mcp`. Tests use temporary project
 ## License
 
 [MIT](LICENSE) for the MCP and skill in this repository.
+
+### Stacked pull requests
+
+Review identifies chains of linked open PRs when both the base branch and its commit match the previous PR's head. The primary PR still determines Local. Choose a stack, one PR or a custom selection in Review. The combined count covers distinct paths touched, including later reversions. Open Files for individual diffs.
+
+For the MCP tools, pass the same ordered list of linked PR numbers as `prs` to `estimate_mapping` and `map_pull_request`. Omitting it targets the primary. Estimates are local. Confirm the selection, provider and token estimate before starting. A successful group replaces the selected local mappings together. After upgrading, restart clients running the MCP.

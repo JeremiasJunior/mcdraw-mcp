@@ -1489,3 +1489,205 @@ test("CommonJS object exports count when choosing a unique implementation", asyn
     assert.deepEqual(await matches(), [second, path]);
   }
 });
+
+test("stack order is exact and unambiguous, even with shared roots", async () => {
+  const { stacks, diagramTopics } = await import("../src/cloud/stacks.ts");
+  const { keys } = await import("../src/cloud/pullLinks.ts");
+  const { selectedPRs } = await import("../src/cloud/mappingSchema.ts");
+  const chain = [1, 2, 3].map((number) => ({
+    number,
+    title: "Update",
+    state: "OPEN" as const,
+    headRefName: "b" + number,
+    baseRefName: "b" + (number - 1),
+    headRefOid: String(number).repeat(40),
+    baseRefOid: String(number - 1).repeat(40),
+    isCrossRepository: false,
+  }));
+  const [a, b, c] = [chain[0]!, chain[1]!, chain[2]!];
+  assert.deepEqual(stacks([c, a, b]), [[1, 2, 3]]);
+  assert.deepEqual(
+    stacks([a, b, c, { ...b, number: 4, headRefName: "next" }]),
+    [
+      [1, 2, 3],
+      [1, 4],
+    ],
+  );
+  for (const change of [
+    { state: "MERGED" as const },
+    { isCrossRepository: true },
+    { refreshError: "fail" },
+    { headRefOid: "f".repeat(40) },
+    { headRefName: "unrelated" },
+  ])
+    assert.deepEqual(stacks([{ ...a, ...change }, b]), []);
+  assert.deepEqual(stacks([a, b, { ...a, number: 4 }]), []);
+  assert.deepEqual(
+    stacks([
+      { ...a, baseRefName: b.headRefName, baseRefOid: b.headRefOid },
+      b,
+      c,
+    ]),
+    [],
+  );
+  assert.deepEqual(
+    [
+      ...keys(
+        diagramTopics({
+          id: "BOOK-8",
+          views: [
+            { question: "BOOK-1?", label: "book-2", evidence: ["BOOK-7"] },
+          ],
+        }),
+      ),
+    ],
+    ["BOOK-1", "BOOK-2"],
+  );
+  assert.equal(selectedPRs.safeParse([1, 2, 1]).success, false);
+});
+
+test("group mapping binds every selected range and publishes only complete results", async (t) => {
+  const { monitor } = await import("../src/cloud/monitor.ts");
+  const { root, home, commit, pull, recent, scene, device, inspect, id } =
+    await fixture(t);
+  scene.plan.title = "BOOK-1";
+  scene.plan.views[0]!.question = "BOOK-2 and BOOK-3?";
+  device.verifyOwnership = async () => 1;
+  await writeFile(join(root, path), "first change\n");
+  const first = {
+    ...pull,
+    headRefName: "book-2",
+    title: "BOOK-2",
+    headRefOid: await commit(),
+  };
+  await writeFile(join(root, path), "second change\n");
+  const second = {
+    ...pull,
+    number: 2,
+    headRefName: "book-3",
+    title: "BOOK-3",
+    baseRefName: first.headRefName,
+    baseRefOid: first.headRefOid,
+    headRefOid: await commit(),
+  };
+  recent.push(first, second, {
+    ...pull,
+    number: 3,
+    title: "Tools for BOOK-1",
+    state: "MERGED",
+  });
+  const check = async (
+    extra: Partial<import("../src/cloud/tracking.ts").TrackingInput> = {},
+  ) =>
+    (await inspect(
+      device,
+      id,
+      scene,
+      { action: "implementation", refresh: true, ...extra },
+      1,
+    ))!;
+  assert.deepEqual(
+    (await check()).candidates.map((p) => p.number),
+    [1, 2, 3],
+  );
+  for (const pr of ["2", "1", "3"]) await check({ link: { pr } });
+  const scope = {
+    provider: "codex" as const,
+    strategy: "balanced" as const,
+    prs: [1, 2],
+  };
+  const before = await check({ mapping: { ...scope, kind: "estimate" } });
+  assert.deepEqual(before.stacks, [[1, 2]]);
+  assert.ok(before.linked.every((p) => !p.conflict));
+  assert.equal(before.correction, undefined);
+  assert.equal(before.estimate!.batches, 2);
+  assert.equal(before.mappingJob, undefined);
+  const start = {
+    ...scope,
+    kind: "start" as const,
+    quote: before.estimate!.quote,
+  };
+  await assert.rejects(
+    check({ mapping: { ...start, prs: [2] } }),
+    /Estimate expired/,
+  );
+  await assert.rejects(
+    check({ mapping: { ...start, prs: [1, 4] } }),
+    /Refresh GitHub/,
+  );
+  const queued = (await check({ mapping: start })).mappingJob!;
+  assert.equal((await check({ mapping: start })).mappingJob!.id, queued.id);
+  assert.equal(
+    (await check({ mapping: { kind: "cancel", job: queued.id } })).mappingJob!
+      .status,
+    "cancelled",
+  );
+  await check({ mapping: start });
+  const original = second.headRefOid;
+  await writeFile(join(root, path), "moved\n");
+  second.headRefOid = await commit();
+  assert.equal((await check()).mappingJob!.status, "cancelled");
+  await assert.rejects(check({ mapping: start }), /Estimate expired/);
+  second.headRefOid = original;
+  const job = (await check({ mapping: start })).mappingJob!;
+  let calls = 0;
+  const worker = monitor({
+    home,
+    inspect,
+    mappingOnly: true,
+    recover: async () => scene,
+    vault: { read: async () => device.credential, save: async () => {} },
+    authorize: async () => device,
+    mapper: async () => {
+      calls++;
+      return { links: [], tokens: 20 };
+    },
+  });
+  t.after(() => worker.close());
+  const wait = async () => {
+    for (let i = 0; i < 120; i++) {
+      await worker.tick();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      if (!worker.busy()) break;
+    }
+    return check();
+  };
+  const done = await wait();
+  assert.equal(done.mappingJob!.status, "complete", done.mappingJob!.error);
+  assert.equal(done.mappingJob!.tokens, 40);
+  assert.equal(calls, 2);
+  assert.equal(done.pull?.number, 3);
+  assert.equal(done.mappingResult, undefined);
+  assert.ok(
+    done.secondary!.every(
+      (s) => s.mappingResult?.fingerprint === s.fingerprint,
+    ),
+  );
+  assert.equal((await check({ mapping: start })).mappingJob!.id, job.id);
+  await assert.rejects(
+    check({
+      mapUpdate: {
+        id: job.id,
+        status: "complete",
+        progress: 2,
+        total: 2,
+        results: [],
+      },
+    }),
+    /superseded/,
+  );
+  const alt = { ...scope, strategy: "deep" as const };
+  const next = await check({ mapping: { ...alt, kind: "estimate" } });
+  const retry = await check({
+    mapping: { ...alt, kind: "start", quote: next.estimate!.quote },
+  });
+  await check({
+    mapUpdate: {
+      id: retry.mappingJob!.id,
+      status: "failed",
+      progress: 1,
+      total: 2,
+    },
+  });
+  assert.deepEqual((await check()).secondary, done.secondary);
+});
