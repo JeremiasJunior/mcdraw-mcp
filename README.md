@@ -13,7 +13,7 @@ This repository contains the local Model Context Protocol (MCP) server and drawi
 Use macOS or Linux with Git, Node.js 22.18 or later, npm, an unlocked system keychain, and Claude Code or Codex on your PATH. Linux needs a desktop keyring and `xdg-open`. To work with GitHub pull requests, also sign in to the GitHub CLI.
 
 ```sh
-git clone --branch v0.3.0 --depth 1 https://github.com/JeremiasJunior/mcdraw-mcp.git ~/tools/mcdraw-mcp
+git clone --branch v0.4.0 --depth 1 https://github.com/JeremiasJunior/mcdraw-mcp.git ~/tools/mcdraw-mcp
 cd ~/tools/mcdraw-mcp
 npm run bootstrap
 ```
@@ -42,12 +42,12 @@ Automatic updates download each new compatible runtime, verify its signed releas
 
 ### Manual upgrade
 
-Use this once for older installations and when Settings reports an incompatible launcher. Development branches stay manual. Use a clean installation folder. Pick a published tag from [the releases](https://github.com/JeremiasJunior/mcdraw-mcp/releases) and replace `v0.3.0` below with that tag.
+Use this once for older installations and when Settings reports an incompatible launcher. Development branches stay manual. Use a clean installation folder. Pick a published tag from [the releases](https://github.com/JeremiasJunior/mcdraw-mcp/releases) and replace `v0.4.0` below with that tag.
 
 ```sh
 cd ~/tools/mcdraw-mcp
-git fetch origin tag v0.3.0
-git switch --detach v0.3.0
+git fetch origin tag v0.4.0
+git switch --detach v0.4.0
 npm run bootstrap
 ```
 
