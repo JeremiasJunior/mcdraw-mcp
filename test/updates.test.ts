@@ -56,11 +56,11 @@ async function fixture(t: TestContext) {
     await pause?.();
     return broken ? Buffer.from("invalid") : data();
   };
-  const make = () =>
+  const make = (versionInstalled = "1.9.0") =>
     manager({
       home,
       dist: home,
-      version: "1.9.0",
+      version: versionInstalled,
       get,
       key,
       clock: () => time,
@@ -71,7 +71,7 @@ async function fixture(t: TestContext) {
   const send = async (
     action: "enable" | "notify" | "check" | "later" | "dismiss" | "install",
   ) =>
-    action === "install"
+    action === "install" || action === "later" || action === "dismiss"
       ? m.request({ action, installation, ticket: (await status()).ticket! })
       : m.request({ action, installation });
   return {
@@ -232,4 +232,20 @@ test("manual consent applies only to the displayed release", async (t) => {
   await f.m.request({ action: "install", ticket: ticket!, installation });
   assert.equal(f.urls.length, 2);
   assert.equal(await f.m.candidate(), undefined);
+  await f.m.request({ action: "later", ticket: ticket!, installation });
+  assert.equal((await f.status()).deferred, false);
+  await f.send("install");
+  assert.ok(await f.m.activate((await f.m.candidate())!, () => true));
+  await f.m.request({ action: "dismiss", ticket: ticket!, installation });
+  assert.equal((await f.status()).updated, true);
+});
+
+test("manual bootstrap supersedes a staged runtime", async (t) => {
+  const f = await fixture(t);
+  await f.send("check");
+  await f.send("install");
+  assert.ok((await f.status()).waiting);
+  const upgraded = f.make("1.10.0");
+  assert.equal((await upgraded.request({ action: "status" })).waiting, false);
+  assert.equal(await upgraded.candidate(), undefined);
 });

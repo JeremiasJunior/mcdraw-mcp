@@ -4,13 +4,13 @@ export const updateCommand = z.discriminatedUnion("action", [
   z.object({ action: z.enum(["status", "open"]) }).strict(),
   z
     .object({
-      action: z.enum(["check", "enable", "notify", "later", "dismiss"]),
+      action: z.enum(["check", "enable", "notify"]),
       installation: z.string().uuid(),
     })
     .strict(),
   z
     .object({
-      action: z.literal("install"),
+      action: z.enum(["install", "later", "dismiss"]),
       installation: z.string().uuid(),
       ticket: z.string().regex(/^[a-f0-9]{64}$/),
     })

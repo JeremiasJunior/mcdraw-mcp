@@ -90,6 +90,12 @@ export function manager({
         : { installation: randomUUID(), mode: "ask" };
       for (const r of [s.latest, s.staged, s.current, s.previous])
         if (r) authenticate(r, key);
+      if (s.staged && !usable(s.staged)) delete s.staged;
+      if (s.current && !usable(s.current)) {
+        delete s.current;
+        delete s.previous;
+        delete s.updated;
+      }
       const result = await task(s);
       const next = JSON.stringify(s);
       if (next !== raw) await atomic(file, next);
@@ -230,8 +236,14 @@ export function manager({
         s.mode = "notify";
         delete s.staged;
       }
-      if (op.action === "later") s.until = clock() + 24 * hour;
-      if (op.action === "dismiss") delete s.updated;
+      if (
+        op.action === "later" &&
+        ticket(s.latest) === op.ticket &&
+        available(s)
+      )
+        s.until = clock() + 24 * hour;
+      if (op.action === "dismiss" && ticket(s.current) === op.ticket)
+        delete s.updated;
     });
     if (op.action === "check" || op.action === "install")
       await check(op.action, op.action === "install" ? op.ticket : undefined);
