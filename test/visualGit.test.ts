@@ -89,6 +89,7 @@ async function fixture(t: TestContext) {
   });
   const device = {
     credential: { owner: "owner", id: "device" },
+    verifyOwnership: async () => 1,
     revision: async () => ({ content: snapshot(await placePlan(scene)) }),
   } as unknown as Device;
   const id = "a".repeat(20);
@@ -1816,4 +1817,32 @@ test("Link all needs two suggestions and picks the first only when no PR is link
   );
   assert.equal(after.pull?.number, 8);
   assert.equal(after.baseline, 1);
+});
+
+test("Link all rejects a task revision published during discovery", async (t) => {
+  const { scene, device, id, pull, home, recent, read } = await fixture(t);
+  scene.plan.title = "BOOK-17 · Sessions";
+  for (const number of [2, 3])
+    recent.push({ ...pull, number, title: "BOOK-17 · Slots" });
+  const linkAll = (await read()).linkAllToken!;
+  let revision = 1;
+  const changing = { ...device, verifyOwnership: async () => revision };
+  const inspect = tracker(home, async (cwd, bin, args, raw) => {
+    if (bin === "git") return command(cwd, bin, args, raw);
+    assert.equal(args[1], "list");
+    revision = 2;
+    return JSON.stringify(recent);
+  });
+  await assert.rejects(
+    inspect(
+      changing,
+      id,
+      scene,
+      { action: "implementation", version: 1, linkAll },
+      1,
+    ),
+    /expired/,
+  );
+  assert.equal(revision, 2);
+  assert.equal((await read()).linked.length, 0);
 });

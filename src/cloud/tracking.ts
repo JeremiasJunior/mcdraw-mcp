@@ -857,6 +857,12 @@ export function tracker(home: string, exec: Run = command) {
         };
         if (analysis.layer === "pr" && version === latest) delete state.notice;
       }
+      // Discovery and Git reads can take long enough for a new task to be
+      // published. Check the live owner and revision before writing any links.
+      if (input.linkAll && (await device.verifyOwnership(id)) !== version)
+        throw Error(
+          "Suggestion expired. Refresh PRs and check the updated list.",
+        );
       const json = JSON.stringify(state);
       if (json !== saved) await savePrivate(path, state);
       function report(layer: "pr" | "local") {
