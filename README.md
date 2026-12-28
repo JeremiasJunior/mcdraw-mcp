@@ -13,7 +13,7 @@ This repository contains the local Model Context Protocol (MCP) server and drawi
 Use macOS or Linux with Git, Node.js 22.18 or later, npm, an unlocked system keychain, and Claude Code or Codex on your PATH. Linux needs a desktop keyring and `xdg-open`. To work with GitHub pull requests, also sign in to the GitHub CLI.
 
 ```sh
-git clone --branch v0.2.0 --depth 1 https://github.com/JeremiasJunior/mcdraw-mcp.git ~/tools/mcdraw-mcp
+git clone --branch v0.3.0 --depth 1 https://github.com/JeremiasJunior/mcdraw-mcp.git ~/tools/mcdraw-mcp
 cd ~/tools/mcdraw-mcp
 npm run bootstrap
 ```
@@ -34,16 +34,24 @@ See the [privacy policy](https://mcdraw-prod-149476.web.app/privacy.html) for de
 
 ## Update
 
-Use a clean installation folder. Pick a published tag from [the releases](https://github.com/JeremiasJunior/mcdraw-mcp/releases) and replace `v0.2.0` below with that tag.
+Starting with v0.3.0, connect your computer and choose **Enable automatic updates** or **Just notify me**. Closing the prompt leaves automatic installation off. Open **Settings** from My diagrams or the diagram menu to change the choice, see versions or check now. Claude Code and Codex share the choice when using the same installation and mcdraw home.
+
+The running MCP checks GitHub for stable releases on startup, when you open the app and hourly, with repeated checks grouped together. GitHub sees your IP address. Checks send no project files, diagrams or credentials. Update preferences stay local. With notifications, **Update now** approves the displayed release and **Later** postpones that notice for 24 hours.
+
+Automatic updates download each new compatible runtime, verify its signed release metadata and SHA-256 digest, and switch when idle. Existing work can continue offline. If the replacement fails startup checks the MCP keeps the previous working runtime. Only the runtime changes. The original checkout, launcher, dependencies and skill stay in place.
+
+### Manual upgrade
+
+Use this once for older installations and when Settings reports an incompatible launcher. Development branches stay manual. Use a clean installation folder. Pick a published tag from [the releases](https://github.com/JeremiasJunior/mcdraw-mcp/releases) and replace `v0.3.0` below with that tag.
 
 ```sh
 cd ~/tools/mcdraw-mcp
-git fetch origin tag v0.2.0
-git switch --detach v0.2.0
+git fetch origin tag v0.3.0
+git switch --detach v0.3.0
 npm run bootstrap
 ```
 
-Restart your agent after updating. The MCP does not download updates on its own.
+Restart your agent after the manual upgrade. Keep the checkout on the detached release tag for automatic updates.
 
 ## Remove
 

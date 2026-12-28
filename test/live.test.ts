@@ -167,3 +167,67 @@ test(
     assert.equal(await lines("closed"), "one\ninvalid\ntwo\nthree\n");
   },
 );
+
+test("a signed update waits for work, activates a complete runtime and rejects a broken successor", async (t) => {
+  const { generateKeyPairSync, sign } = await import("node:crypto");
+  const { manager } = await import("../src/updates/manager.ts");
+  const { digest, signedBytes, manifestURL } =
+    await import("../src/updates/release.ts");
+  const home = await mkdtemp(join(import.meta.dirname, ".live-"));
+  const file = join(home, "runtime.mjs");
+  await writeFile(file, (await bundle("base"))!);
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  let version = "1.1.0",
+    bytes = Buffer.from((await bundle("new"))!);
+  const updates = manager({
+    home,
+    dist: home,
+    version: "1.0.0",
+    key: publicKey.export({ type: "spki", format: "pem" }).toString(),
+    get: async (url) => {
+      const payload = { version, api: 1, sha256: digest(bytes) };
+      return url === manifestURL
+        ? Buffer.from(
+            JSON.stringify({
+              ...payload,
+              signature: sign(null, signedBytes(payload), privateKey).toString(
+                "base64",
+              ),
+            }),
+          )
+        : bytes;
+    },
+  });
+  const status = () => updates.request({ action: "status" });
+  const installation = (await status()).installation;
+  const client = new Client({ name: "test", version: "1" });
+  t.after(async () => {
+    await client.close();
+    await rm(home, { recursive: true, force: true });
+  });
+  const server = liveServer(
+    { root: home, home, version: "1.0.0" },
+    pathToFileURL(file),
+    updates,
+  );
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await server.connect(b);
+  await client.connect(a);
+  await client.listTools();
+  await writeFile(join(home, "job"), "busy");
+  await updates.request({ action: "enable", installation });
+  await updates.check("timer");
+  await client.listTools();
+  assert.equal((await status()).installed, "1.0.0");
+  await rm(join(home, "job"));
+  await client.listTools();
+  assert.equal((await status()).installed, "1.1.0");
+  version = "1.2.0";
+  bytes = Buffer.from("export async function start(){ throw Error('broken') }");
+  await updates.request({ action: "check", installation });
+  assert.ok(
+    (await client.listTools()).tools.some((tool) => tool.name === "draw_plan"),
+  );
+  assert.equal((await status()).error, "install");
+  assert.equal((await status()).installed, "1.1.0");
+});

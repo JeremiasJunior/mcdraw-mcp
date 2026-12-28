@@ -1,3 +1,4 @@
+import type { Candidate, Updates } from "./updates/manager.ts";
 import { lstat } from "node:fs/promises";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
@@ -9,7 +10,7 @@ import type { Runtime, Session, start } from "./runtime.ts";
 
 // Keep the agent's stdio transport for its entire lifetime. A replacement
 // negotiates its own in-memory connection with the original client's identity.
-export function liveServer(session: Session, file: URL) {
+export function liveServer(session: Session, file: URL, updates?: Updates) {
   const server = new Server(
     { name: "mcdraw", version: session.version },
     { capabilities: { tools: { listChanged: true } }, instructions },
@@ -21,21 +22,56 @@ export function liveServer(session: Session, file: URL) {
   let closed = false;
   let warned = false;
   let timer: NodeJS.Timeout | undefined;
+  let heartbeat: NodeJS.Timeout | undefined;
 
   async function check() {
+    if (closed || !server.getClientVersion() || calls || active?.busy()) return;
+    let candidate: Candidate | undefined;
+    try {
+      candidate = await updates?.candidate();
+    } catch (error) {
+      if (active) throw error;
+    }
+    try {
+      await load(candidate);
+    } catch (error) {
+      if (!candidate) throw error;
+      await updates!.reject(candidate).catch(() => {});
+      if (!active) {
+        const fallback = await updates!.candidate().catch(() => undefined);
+        if (fallback)
+          await load(fallback).catch(() =>
+            updates!.reject(fallback).catch(() => {}),
+          );
+      }
+    } finally {
+      if (!active && candidate && !closed) await load();
+    }
+  }
+  async function load(candidate?: Candidate) {
     const agent = server.getClientVersion();
     if (closed || !agent || calls || active?.busy()) return;
-    const stat = await lstat(file, { bigint: true });
+    const source = candidate?.url ?? file;
+    const stat = await lstat(source, { bigint: true });
     if (!stat.isFile()) throw new Error("Invalid runtime");
-    const id = stat.ino + "-" + stat.mtimeNs;
+    const id = source.href + stat.ino + "-" + stat.mtimeNs;
     if (generation === id || closed) return;
-    const url = new URL(file);
+    const url = new URL(source);
     url.searchParams.set("build", id);
     const module: { start: typeof start } = await import(url.href);
     const previous = active;
     if (closed || previous?.busy()) return;
     const focus = previous?.focus();
-    const next = await module.start(session, agent, focus, previous?.endpoint);
+    const next = await module.start(
+      {
+        ...session,
+        version: candidate?.version ?? session.version,
+        updates: updates?.request,
+      },
+      agent,
+      focus,
+      previous?.endpoint,
+    );
     try {
       if (
         typeof next.client.close !== "function" ||
@@ -48,17 +84,32 @@ export function liveServer(session: Session, file: URL) {
       const { tools } = await next.client.listTools();
       if (!tools.some((tool) => tool.name === "update_plan"))
         throw new Error("Missing update tool");
-      if (closed || previous?.busy() || previous?.focus() !== focus) return;
-      next.activate();
-      active = next;
+      const swap = () => {
+        if (closed || calls || previous?.busy() || previous?.focus() !== focus)
+          return false;
+        next.activate();
+        active = next;
+        generation = id;
+        return true;
+      };
+      if (candidate) {
+        try {
+          if (!(await updates!.activate(candidate, swap))) return;
+        } catch (error) {
+          // A settings write can fail after the new bridge took ownership.
+          if (active !== next) throw error;
+        }
+      } else {
+        if (!swap()) return;
+        updates?.base();
+      }
     } finally {
       if (active !== next) await next?.client?.close?.();
     }
-    generation = id;
     warned = false;
     if (previous) {
-      await previous.client.close();
-      await server.sendToolListChanged();
+      await previous.client.close().catch(() => {});
+      await server.sendToolListChanged().catch(() => {});
     }
   }
 
@@ -104,6 +155,11 @@ export function liveServer(session: Session, file: URL) {
   );
   server.oninitialized = () => {
     if (closed || timer) return;
+    if (updates) {
+      const checkRelease = () => void updates.check("timer");
+      checkRelease();
+      heartbeat = setInterval(checkRelease, 60000).unref();
+    }
     const poll = () => void refresh().catch(() => {});
     timer = setInterval(poll, 15_000).unref();
     poll();
@@ -111,6 +167,8 @@ export function liveServer(session: Session, file: URL) {
   server.onclose = () => {
     closed = true;
     clearInterval(timer);
+    clearInterval(heartbeat);
+    updates?.close();
     void active?.client.close();
   };
   return server;

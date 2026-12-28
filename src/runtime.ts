@@ -12,6 +12,7 @@ export type Session = {
   home: string;
   version: string;
   claudeSession?: string;
+  updates?: import("./updates/protocol.ts").UpdateHandler;
 };
 
 export async function start(
@@ -41,6 +42,8 @@ export async function start(
         throw new Error("Incomplete mcdraw runtime");
     publisher = await createPublisher({
       home: session.home,
+      updates: session.updates,
+      version: session.version,
       openUrl: openInBrowser,
       focus,
       endpoint,

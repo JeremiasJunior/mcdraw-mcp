@@ -1,3 +1,4 @@
+import { updateCommand, type UpdateHandler } from "../updates/protocol.ts";
 import { gitLayers, gitFile, gitSource } from "./visualGit.ts";
 import { revisionFile } from "./review.ts";
 import { trackSchema, type tracker, type Run } from "./tracking.ts";
@@ -90,6 +91,8 @@ async function readBody(req: IncomingMessage) {
 }
 
 type Access = {
+  updates?: UpdateHandler;
+  version?: string;
   initialFocus?: Focus;
   endpoint?: Server;
   exec?: Run;
@@ -130,7 +133,10 @@ export function createBridge(origin: string, pair: Pair, access: Access) {
     const data = JSON.parse(body);
     switch (req.url) {
       case "/session/start":
-        return session.begin(credential, port, data);
+        return {
+          ...(await session.begin(credential, port, data)),
+          updates: true,
+        };
       case "/session/finish":
         return session.finish(credential, port, data);
       case "/session/request":
@@ -146,6 +152,18 @@ export function createBridge(origin: string, pair: Pair, access: Access) {
     value: unknown,
     order: number,
   ) {
+    // Device settings have no drawing scope. A fresh grant is required on
+    // every encrypted request, including reads with an existing session key.
+    if (value && typeof value === "object" && "updates" in value) {
+      const { updates } = z
+        .object({ updates: updateCommand })
+        .strict()
+        .parse(value);
+      await verified(() => access.authorize(credential));
+      return access.updates
+        ? access.updates(updates)
+        : { development: true, installed: access.version };
+    }
     const { id, operation: op } = drawingRequest.parse(value);
     const scene = await access.recover(credential, id);
     if (!scene) throw new BridgeError(409);
