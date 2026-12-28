@@ -25,6 +25,8 @@ import { outbox } from "./outbox.ts";
 import { DrawingTooLarge, snapshot } from "./snapshot.ts";
 
 type Options = {
+  updates?: import("../updates/protocol.ts").UpdateHandler;
+  version?: string;
   home: string;
   focus?: Focus;
   endpoint?: import("node:http").Server;
@@ -50,6 +52,8 @@ export async function createPublisher({
   focus,
   endpoint,
   openUrl,
+  updates,
+  version,
   vault = keyring(home),
   cloud = firebase(),
   exec,
@@ -71,6 +75,8 @@ export async function createPublisher({
   const inspect = tracker(home, exec);
   const bridge = createBridge(cloud.origin, pair, {
     initialFocus: focus,
+    updates,
+    version,
     endpoint,
     read: () => vault.read(),
     recover: queue.recover,

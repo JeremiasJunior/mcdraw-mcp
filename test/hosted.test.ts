@@ -311,6 +311,40 @@ test("the bridge requires the hosted origin, a confirmed session and a cited fil
       { id: key.id, request, ...(await key.seal(request, { id, operation })) },
       from,
     );
+  const update = async (updates: object) => {
+    const request = nonce();
+    return post("request", {
+      id: key.id,
+      request,
+      ...(await key.seal(request, { updates })),
+    });
+  };
+  let settingsReads = 0;
+  access.updates = async () => {
+    settingsReads++;
+    return {
+      installation: "test",
+      mode: "ask",
+      installed: "1.0.0",
+      available: false,
+      deferred: false,
+      updated: false,
+      manual: false,
+      waiting: false,
+    };
+  };
+  assert.equal((await update({ action: "status" })).status, 200);
+  assert.equal(
+    (await update({ action: "open", url: "https://invalid.example" })).status,
+    403,
+  );
+  const authorize = access.authorize;
+  access.authorize = async () => {
+    throw new Revoked();
+  };
+  assert.equal((await update({ action: "status" })).status, 403);
+  assert.equal(settingsReads, 1);
+  access.authorize = authorize;
   const refs = { action: "references" };
   assert.equal((await call(refs, "https://wrong.test")).status, 403);
   const request = nonce();
@@ -347,11 +381,16 @@ test("the bridge requires the hosted origin, a confirmed session and a cited fil
   );
   assert.equal((await call({ action: "terminal" })).status, 403);
   // A slow ownership check for an earlier click must not undo a later one.
-  const focusOn = (item: string) => call({ action: "focus", view: "owners", item });
+  const focusOn = (item: string) =>
+    call({ action: "focus", view: "owners", item });
   let release!: () => void;
   let started!: () => void;
-  const waiting = new Promise<void>((resolve) => { started = resolve; });
-  const hold = new Promise<void>((resolve) => { release = resolve; });
+  const waiting = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   pauseOwnership = async () => {
     pauseOwnership = undefined;
     started();
@@ -404,7 +443,11 @@ test("the bridge requires the hosted origin, a confirmed session and a cited fil
   bridge.close();
   const select = async (channel: typeof key) => {
     const request = nonce();
-    const operation = { action: "focus", view: "owners", item: "session-record" };
+    const operation = {
+      action: "focus",
+      view: "owners",
+      item: "session-record",
+    };
     return post("request", {
       id: channel.id,
       request,
