@@ -327,6 +327,7 @@ export async function createPublisher({
         mappingResult: _cache,
         secondary: _secondary,
         correction: _correction,
+        linkAllToken: _linkAllToken,
         ...publicState
       } = state;
       if (read === "comparison") {

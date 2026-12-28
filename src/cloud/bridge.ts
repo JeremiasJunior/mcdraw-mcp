@@ -221,6 +221,7 @@ export function createBridge(origin: string, pair: Pair, access: Access) {
     }
     if (op.action === "implementation") {
       if (!access.inspect) throw new BridgeError(409);
+      if (op.linkAll && op.mapping) throw new BridgeError(403);
       return access
         .inspect(
           device,
@@ -262,6 +263,7 @@ export function createBridge(origin: string, pair: Pair, access: Access) {
             linked: state.linked,
             stacks: state.stacks,
             correction: state.correction,
+            linkAllToken: state.linkAllToken,
             discoveryError: state.discoveryError,
             mapping: {
               fingerprint: JSON.stringify([
