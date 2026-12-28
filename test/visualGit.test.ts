@@ -1724,3 +1724,96 @@ test("group mapping binds every selected range and publishes only complete resul
   await assert.rejects(check({ mapping: start }), /Estimate expired/);
   assert.equal((await renew()).status, "queued");
 });
+
+test("Link all commits only the displayed suggestions and keeps existing links and primary", async (t) => {
+  const { scene, pull, recent, inspect, device, id, read } = await fixture(t);
+  scene.plan.title = "BOOK-17 · Sessions and BOOK-18 · Capacity";
+  pull.title = "BOOK-19 · Original";
+  await read(true);
+  const act = async (input: Omit<Parameters<typeof inspect>[3], "action">) =>
+    (await inspect(
+      device,
+      id,
+      scene,
+      { action: "implementation", version: 1, ...input },
+      1,
+    ))!;
+  const match = { ...pull, number: 2, title: "BOOK-17 · Sessions" };
+  recent.push(
+    match,
+    { ...match, number: 3, title: "BOOK-18 · Capacity", state: "MERGED" },
+    { ...match, number: 4, isCrossRepository: true },
+    { ...match, number: 5, state: "CLOSED" },
+    { ...match, number: 6, title: "BOOK-20 · Other" },
+    { ...match, number: 7 },
+  );
+  await read();
+  const before = await act({ dismiss: 7 });
+  const linkAll = before.linkAllToken!;
+  assert.ok(linkAll);
+  assert.deepEqual(
+    before.candidates.map((p) => p.number),
+    [2, 3],
+  );
+  await assert.rejects(act({ linkAll, primary: 1 }), /one PR action/);
+  await assert.rejects(act({ linkAll, remove: 1 }), /one PR action/);
+  await assert.rejects(act({ linkAll, version: 0 }), /expired/);
+  await assert.rejects(act({ linkAll: "0".repeat(64) }), /expired/);
+  const extra = { ...match, number: 8 };
+  recent.push(extra);
+  await assert.rejects(act({ linkAll }), /expired/);
+  recent.pop();
+  match.headRefOid = "a".repeat(40);
+  await assert.rejects(act({ linkAll }), /expired/);
+  match.headRefOid = pull.headRefOid;
+  assert.deepEqual(
+    (await act({})).linked.map((p) => p.number),
+    [1],
+  );
+  const after = await act({ linkAll });
+  assert.deepEqual(
+    after.linked.map((p) => p.number),
+    [1, 2, 3],
+  );
+  assert.equal(after.pull?.number, 1);
+  assert.equal(after.baseline, before.baseline);
+  assert.equal(after.fingerprints.pr, before.fingerprints.pr);
+  assert.equal(after.candidates.length, 0);
+  assert.equal(after.linkAllToken, undefined);
+  assert.equal(after.mappingJob, undefined);
+  assert.equal(after.job, undefined);
+  await assert.rejects(act({ linkAll }), /expired/);
+  assert.deepEqual(
+    (await read()).linked.map((p) => p.number),
+    [1, 2, 3],
+  );
+});
+
+test("Link all needs two suggestions and picks the first only when no PR is linked", async (t) => {
+  const { scene, pull, recent, inspect, device, id, read } = await fixture(t);
+  scene.plan.title = "BOOK-17 · Reservation";
+  const match = { ...pull, title: "BOOK-17 · Slots" };
+  recent.push({ ...match, number: 8 });
+  assert.equal((await read()).linkAllToken, undefined);
+  recent.push({ ...match, number: 3 });
+  const linkAll = (await read()).linkAllToken!;
+  assert.ok(linkAll);
+  const input = { action: "implementation", version: 1, linkAll } as const;
+  // A discovery failure cannot authorize the previous list.
+  recent.push({ ...match, number: 0 });
+  await assert.rejects(inspect(device, id, scene, input, 1), /expired/);
+  recent.pop();
+  assert.equal((await read()).linked.length, 0);
+  const result = await Promise.allSettled([
+    inspect(device, id, scene, input, 1),
+    inspect(device, id, scene, input, 1),
+  ]);
+  assert.equal(result.filter((r) => r.status === "fulfilled").length, 1);
+  const after = await read();
+  assert.deepEqual(
+    after.linked.map((p) => p.number),
+    [8, 3],
+  );
+  assert.equal(after.pull?.number, 8);
+  assert.equal(after.baseline, 1);
+});

@@ -126,7 +126,42 @@ export function suggestions(state: State, title: string, recent: Pull[]) {
   );
 }
 
-// Only offer a bulk action when the owner can identify one specific task.
+// Bind the button to this exact list, including its order when the first PR
+// would become primary. Only a refreshed local discovery can supply the PRs.
+export function suggestionBatch(state: State, title: string) {
+  if (!state.repo || !state.task || state.discoveryError) return;
+  const add = suggestions(state, title, state.candidates ?? []);
+  if (add.length < 2 || new Set(add.map((p) => p.number)).size !== add.length)
+    return;
+  const token = hash(
+    JSON.stringify([
+      "linkAll",
+      state.repo,
+      state.task,
+      links(state).map((l) => l.pull.number),
+      add,
+    ]),
+  );
+  return { token, add };
+}
+
+export function linkAll(
+  state: State,
+  title: string,
+  token: string,
+  version: number,
+) {
+  const batch = suggestionBatch(state, title);
+  if (!batch || batch.token !== token || state.task?.revision !== version)
+    throw Error("Suggestion expired. Refresh PRs and check the updated list.");
+  choose(state, [
+    ...links(state),
+    ...batch.add.map((pull) => ({ pull, baseline: version })),
+  ]);
+  state.candidates = [];
+}
+
+// Only offer a correction when the owner can identify one specific task.
 // A branch-only hint without a diagram task key is never enough.
 export function correction(state: State) {
   const task = state.task;

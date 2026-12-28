@@ -1,5 +1,7 @@
 import {
   applyCorrection,
+  linkAll,
+  suggestionBatch,
   correction,
   choose,
   ignore,
@@ -135,6 +137,10 @@ export const trackSchema = z
     version: revision.optional(),
     refresh: z.boolean().optional(),
     ...linkActions,
+    linkAll: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
     correct: z
       .string()
       .regex(/^[0-9a-f]{64}$/)
@@ -389,7 +395,7 @@ export function tracker(home: string, exec: Run = command) {
       if (
         repo &&
         (state.task?.revision !== latest || !state.task.topics) &&
-        (!state.disabled || input.refresh || input.link)
+        (!state.disabled || input.refresh || input.link || input.linkAll)
       ) {
         const { content } = await device.revision(id, latest);
         const { plan } = JSON.parse(content);
@@ -413,14 +419,17 @@ export function tracker(home: string, exec: Run = command) {
         input.remove,
         input.dismiss,
         input.correct,
+        input.linkAll,
       ].filter(Boolean);
       if (actions.length > 1) throw Error("Choose one PR action.");
       if (
-        input.correct &&
+        (input.correct || input.linkAll) &&
         (input.mapping ||
           input.control ||
           version !== latest ||
-          correction(state)?.token !== input.correct)
+          (input.correct && correction(state)?.token !== input.correct) ||
+          (input.linkAll &&
+            suggestionBatch(state, taskTitle)?.token !== input.linkAll))
       )
         throw Error(
           "Suggestion expired. Refresh PRs and check the updated list.",
@@ -514,6 +523,7 @@ export function tracker(home: string, exec: Run = command) {
       } else if (
         repo &&
         (input.correct ||
+          input.linkAll ||
           input.refresh ||
           (!state.disabled && now >= (state.retryAt ?? 0)))
       ) {
@@ -545,6 +555,7 @@ export function tracker(home: string, exec: Run = command) {
         );
         // Validate again after GitHub refresh. No new links are saved on failure.
         if (input.correct) applyCorrection(state, input.correct, version);
+        if (input.linkAll) linkAll(state, taskTitle, input.linkAll, version);
         state.checked = now;
         state.error =
           state.pull?.refreshError ??
@@ -892,6 +903,10 @@ export function tracker(home: string, exec: Run = command) {
         }),
         discoveryError: state.discoveryError,
         correction: version === latest ? correction(state) : undefined,
+        linkAllToken:
+          version === latest
+            ? suggestionBatch(state, taskTitle)?.token
+            : undefined,
         candidates: suggestions(state, taskTitle, state.candidates ?? []).map(
           (p) => ({
             ...p,
